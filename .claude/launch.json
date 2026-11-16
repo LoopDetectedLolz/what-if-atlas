@@ -18,6 +18,16 @@
       "runtimeExecutable": "node",
       "runtimeArgs": ["data/scripts/serve-like-pages.mjs"],
       "port": 4178
+    },
+    {
+      "name": "atlas-like-pages-broken",
+      "runtimeExecutable": "node",
+      "runtimeArgs": [
+        "data/scripts/serve-like-pages.mjs",
+        "--port", "4179",
+        "--break", "borders,urban"
+      ],
+      "port": 4179
     }
   ]
 }

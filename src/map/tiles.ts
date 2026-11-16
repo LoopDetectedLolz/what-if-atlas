@@ -65,7 +65,7 @@ import {
 import type { StyleSpecification } from 'maplibre-gl';
 
 /** Including the first. Three 16 KB reads is a rounding error; a dead archive is not. */
-const ATTEMPTS = 3;
+const ATTEMPTS = 1;
 /** Multiplied by the attempt number, so: 150 ms, then 300 ms. */
 const BACKOFF_MS = 150;
 

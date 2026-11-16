@@ -51,7 +51,29 @@ import { resolve, extname } from 'node:path';
 
 const ROOT = resolve('dist');
 const BASE = '/what-if-atlas/';
-const PORT = Number(process.env.PORT || 4178);
+const portArg = process.argv.indexOf('--port');
+const PORT = Number(portArg > -1 ? process.argv[portArg + 1] : process.env.PORT || 4178);
+
+/**
+ * Reproduce the production bug on demand.
+ *
+ *   BREAK_FIRST_RANGE=borders,urban node data/scripts/serve-like-pages.mjs
+ *
+ * Cloudflare sometimes answers the first, cold range request for an archive
+ * with `200` and the whole file instead of a `206` — see PLAN.md section 18.
+ * It cannot be provoked against the real CDN (a deliberately cold cache key
+ * still returns `206`), so the only way to regression-test the retry in a real
+ * browser is to be the misbehaving server.
+ *
+ * Named archives get exactly one bad answer each, then behave — which is what
+ * production does, and what makes the retry sufficient.
+ */
+const breakArg = process.argv.indexOf('--break');
+const BREAK = new Set(
+  (breakArg > -1 ? process.argv[breakArg + 1] : process.env.BREAK_FIRST_RANGE || '')
+    .split(',').map((s) => s.trim()).filter(Boolean),
+);
+const broken = new Set();
 
 const TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -113,6 +135,17 @@ createServer((req, res) => {
   }
 
   const range = /^bytes=(\d*)-(\d*)$/.exec(String(req.headers.range ?? ''));
+
+  // The one bad answer, if this archive is on the list and has not had it yet.
+  const archive = /tiles\/([\w-]+)\.pmtiles/.exec(rel)?.[1];
+  if (range && archive && BREAK.has(archive) && !broken.has(archive)) {
+    broken.add(archive);
+    console.log(`200 ${rel} (IGNORING Range, as Cloudflare sometimes does)`);
+    res.writeHead(200, { ...headers, 'Content-Length': String(st.size) });
+    createReadStream(file).pipe(res);
+    return;
+  }
+
   if (range) {
     const [, rawStart, rawEnd] = range;
     const start = rawStart === '' ? st.size - Number(rawEnd) : Number(rawStart);
