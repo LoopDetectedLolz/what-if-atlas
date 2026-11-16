@@ -2221,3 +2221,96 @@ A measurement note for whoever picks it up: `performance.getEntriesByType('resou
 is useless here. MapLibre fetches tiles from its own worker thread, so the main
 thread's timeline showed **zero** tile requests on a load that plainly made
 them. Read the network panel or instrument the fetch instead.
+
+## 18. The byte-serving error that was never cosmetic
+
+§17 recorded a PMTiles error logged on every production load and left it as
+noise, on the grounds that the map still rendered. It is not noise. It can take
+a whole archive out for the life of the page.
+
+### What actually happens
+
+Caught with the network panel on an ordinary first load:
+
+```
+tiles/countries.pmtiles.gz   -> 206
+tiles/provinces.pmtiles.gz   -> 206
+tiles/urban.pmtiles.gz       -> 200   [FAILED: net::ERR_ABORTED]
+tiles/borders.pmtiles.gz     -> 200   [FAILED: net::ERR_ABORTED]
+tiles/subborders.pmtiles.gz  -> 206
+```
+
+Five identical requests — `bytes=0-16383`, one per archive, fired at the same
+instant, the header read every archive begins with. **Two came back `200` with
+the whole file.** Which two varies: an earlier load lost only `urban`.
+
+`curl` never reproduces it, including against a deliberately cold cache key
+(`?cb=`, `cf-cache-status: MISS` — still `206`). Nor does re-running the exact
+same fetch from the page once the edge is warm: twenty for twenty `206`. It
+happens on the first, cold, concurrent read and not afterwards.
+
+PMTiles 4.5.0, `FetchSource.getBytes`:
+
+```js
+const u = h.headers.get("Content-Length");
+if (h.status === 200 && (!u || +u > t))
+  throw a && a.abort(), new Error("Server returned no content-length …");
+```
+
+That `abort()` is why the failures read as `ERR_ABORTED`, and why each costs
+about 300 bytes with `encodedBodySize: 0` — it never reads the body. Which is
+also why they are invisible if you go looking at transfer sizes for something
+large.
+
+### Why it is not cosmetic
+
+⚠️ **PMTiles caches the rejected promise.** `SharedPromiseCache.getHeader`
+stores the in-flight promise under the archive's url and only calls the network
+on a cache miss — so a rejection is cached exactly like a success. Measured
+against the real library: three `getHeader` calls after one failing read give
+three throws and **one** underlying `getBytes`. The network is never tried
+again.
+
+So an archive that loses this race is gone for the life of that page. Which
+archive decides what the child sees: no borders, no cities, or no countries at
+all.
+
+### The fix
+
+`src/map/tiles.ts` wraps the source in a retry — up to three attempts, 150 ms
+then 300 ms apart — and registers one per archive. Wrapping `getBytes` covers
+the header, the directories and the tile data alike, since all three go through
+it. The retried request is 16 KB, so the cost of being wrong about this is
+nothing and the cost of not doing it is an archive.
+
+Not in `public/sw.js`, though it could synthesise a `206` by slicing the `200`:
+that means reading a body which for `provinces.pmtiles.gz` is 24 MB, to serve
+16 KB of it.
+
+Narrow on purpose. An abort is not retried — MapLibre aborts tile reads
+constantly as the map moves, and retrying would turn one pan into a burst of
+requests for tiles nobody wants. A `Bad response code:` is not retried either:
+a 404 for a missing archive will not improve, and retrying would multiply the
+requests of an already-broken deploy by three.
+
+### Two things that would rot silently
+
+⚠️ **The retry matches on the error's text**, because PMTiles throws a bare
+`Error` with nothing else to key on. A PMTiles upgrade that rewords it would
+stop the retry working, silently, and `tsc` would never notice.
+
+⚠️ **An archive the protocol has not been given falls back to a plain source
+with no retry**, silently. So the list is read out of the style rather than
+kept here — add an archive to the style and it is protected automatically.
+
+`data/scripts/check-pmtiles-error.mjs` guards both, by provoking the real error
+out of the real library rather than asserting against a copy of the string. It
+also re-checks the premise — that a rejection really is cached — so the day
+PMTiles fixes that upstream, the test says so instead of the retry quietly
+becoming dead weight.
+
+Both guards were validated by breaking the fix and confirming they fail. The
+first attempt at that reported *nothing*: the script died on an unhandled
+rejection, and because the compiled module was imported from a `data:` url, the
+stack trace carried 117 KB of base64 with it. It writes to a temp file now, and
+the assertion is wrapped.

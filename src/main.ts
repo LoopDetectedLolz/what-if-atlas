@@ -13,7 +13,7 @@
 import { Map as MlMap, NavigationControl, ScaleControl, Point } from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import './map/worker';
-import { Protocol } from 'pmtiles';
+import { pmtilesProtocol } from './map/tiles';
 import * as maplibregl from 'maplibre-gl';
 
 import './ui/glass.css';
@@ -32,10 +32,9 @@ import { ensureHatchNone, resetHatchImages, syncHatch } from './tools/hatch';
 
 const BASE = import.meta.env.BASE_URL;
 
-// PMTiles serves tiles over HTTP Range requests; the protocol must be
-// registered before any style referencing pmtiles:// is loaded.
-const protocol = new Protocol();
-maplibregl.addProtocol('pmtiles', protocol.tile);
+// PMTiles serves tiles over HTTP Range requests. The protocol is registered
+// just below, once the first style exists — see the map block — because the
+// archives it protects are read out of that style rather than listed twice.
 
 // ── state ───────────────────────────────────────────────────────────────────
 
@@ -54,11 +53,21 @@ const currentLevel = (): Level => pinnedLevel ?? autoLevel(map.getZoom());
 
 // ── map ─────────────────────────────────────────────────────────────────────
 
+/**
+ * ⚠️ THE PROTOCOL MUST BE REGISTERED BEFORE ANY STYLE NAMING `pmtiles://` IS
+ * LOADED, and it needs the style in order to know which archives to protect —
+ * so the first style is built here, by hand, rather than inline below. See
+ * pmtilesProtocol: an archive it has not been given falls back to a plain
+ * source with no retry, silently.
+ */
+const firstStyle = atlasStyle({ base: BASE, hillshade: hillshadeOn, labels: labelsOn });
+maplibregl.addProtocol('pmtiles', pmtilesProtocol(firstStyle).tile);
+
 let map: MlMap;
 try {
   map = new MlMap({
     container: 'map',
-    style: atlasStyle({ base: BASE, hillshade: hillshadeOn, labels: labelsOn }),
+    style: firstStyle,
     center: [10, 42],
     zoom: 3.4,
     attributionControl: { compact: true },
