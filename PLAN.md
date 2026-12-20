@@ -2314,3 +2314,44 @@ first attempt at that reported *nothing*: the script died on an unhandled
 rejection, and because the compiled module was imported from a `data:` url, the
 stack trace carried 117 KB of base64 with it. It writes to a temp file now, and
 the assertion is wrapped.
+
+### Proving it in a browser
+
+The check above never opens a map. It proves the retry's *premise* — that
+PMTiles throws that message, and caches the rejection — and stops there.
+`data/scripts/check-pmtiles-retry.mjs` proves the consequence, by being the
+misbehaving server and then asking the map what it drew.
+
+`serve-like-pages.mjs --break countries,borders` answers the first, cold range
+request for each named archive with `200` and the whole file. One bad answer
+each, then it behaves — which is what production does, and what makes a
+bounded retry sufficient. It cannot be provoked against the real CDN: a
+deliberately cold cache key still returns `206`.
+
+Measured, at the opening view (zoom 3.4), with the break firing twice:
+
+| | `ATTEMPTS = 1` | `ATTEMPTS = 3` |
+|---|---|---|
+| `country-fill` | 0 | 109 |
+| `country-border` | 0 | 179 |
+| `coast-line` | 0 | 370 |
+| console errors | 2 | none |
+
+The screenshot of the first column is open ocean with place names floating on
+it. That is what loses the race in production.
+
+⚠️ **`isSourceLoaded()` RETURNS `true` FOR BOTH DEAD SOURCES.** Measured, in
+the same run that drew nothing. A check keyed on source state — the obvious
+thing to reach for — passes over an empty map. `queryRenderedFeatures` is the
+only one of the two that can tell the difference, which is why this check asks
+it and the fps probe should not be read as evidence either.
+
+And drawn features alone are not enough, because a server that never
+misbehaved produces them too. So the run only passes if the bad `200` is
+*observed arriving at the page* and followed by a `206` for that same archive.
+That sequence is the retry; without it the check would be asserting that the
+map works, which was never in doubt. Breaking the fix proves the point: it
+fails at that control, before reaching the feature counts.
+
+Playwright is not a dependency — it is large and nothing else here needs it.
+Absent, the check exits 2 and says it did not run, rather than passing.
